@@ -1,0 +1,383 @@
+--- /mnt/user-data/uploads/index.php	2026-12-09 02:55:04.159326000 +0000
++++ index.php	2026-12-09 03:03:11.754611747 +0000
+@@ -23,7 +23,7 @@
+ 
+ const ASNAF_BOBOT = [100, 90, 50, 55, 80, 70, 60, 65];
+ const JENIS_ZAKAT = ['Zakat Penghasilan', 'Zakat Maal', 'Zakat Emas',
+-                     'Zakat Perdagangan', 'Zakat Pertanian', 'Zakat Fitrah'];
++                     'Zakat Perdagangan', 'Zakat Pertanian', 'Zakat Fitrah', 'Zakat Kripto'];
+ 
+ // Pembeda kelompok zakat (harus sama dengan KELOMPOK_JENIS di main.cpp):
+ //   fitrah  = zakat jiwa, Ramadan, tanpa nisab/haul
+@@ -31,7 +31,7 @@
+ //   lainnya = penghasilan (per bulan) & pertanian (per panen), tanpa haul
+ const KELOMPOK_JENIS = [
+     'Zakat Fitrah' => 'fitrah',
+-    'Zakat Maal' => 'mal', 'Zakat Emas' => 'mal', 'Zakat Perdagangan' => 'mal',
++    'Zakat Maal' => 'mal', 'Zakat Emas' => 'mal', 'Zakat Perdagangan' => 'mal', 'Zakat Kripto' => 'mal',
+     'Zakat Penghasilan' => 'lainnya', 'Zakat Pertanian' => 'lainnya',
+ ];
+ // Dompet & poin: poin zakat = 1 per Rp 10.000 yang dibayar dari saldo; poin kuis = 5 per jawaban benar (maks 100/hari)
+@@ -347,6 +347,18 @@
+         id TINYINT NOT NULL PRIMARY KEY,
+         waktu DATETIME NOT NULL,
+         pesan VARCHAR(255) NOT NULL DEFAULT "")');
++    // Riwayat harga kripto per koin (hanya untuk estimasi Zakat Kripto; skema sama dengan main.cpp)
++    $pdo->exec('CREATE TABLE IF NOT EXISTS harga_kripto (
++        id INT AUTO_INCREMENT PRIMARY KEY,
++        kode VARCHAR(10) NOT NULL,
++        harga_idr DECIMAL(24,2) NOT NULL,
++        sumber VARCHAR(20) NOT NULL,
++        waktu TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
++        KEY idx_harga_kripto (kode, id))');
++    $pdo->exec('CREATE TABLE IF NOT EXISTS harga_kripto_coba (
++        id TINYINT NOT NULL PRIMARY KEY,
++        waktu DATETIME NOT NULL,
++        pesan VARCHAR(255) NOT NULL DEFAULT "")');
+ 
+     if (!(int)$pdo->query('SELECT COUNT(*) FROM users')->fetchColumn()) {
+         buatUser($pdo, 'admin', 'admin123', 'admin', 1);   // akun awal: wajib ganti password saat login pertama
+@@ -424,6 +436,17 @@
+ const HARGA_EMAS_MANUAL_TTL = 86400;   // detik: harga manual admin dipakai 24 jam sebelum otomatis lagi
+ const GRAM_PER_TROY_OZ      = 31.1034768;
+ 
++// ---------------- Harga kripto (khusus ESTIMASI Zakat Kripto) ----------------
++// Dipakai hanya untuk menaksir nilai aset dalam Rupiah di kalkulator zakat. Aplikasi ini TIDAK menerima, menyimpan,
++// atau memproses pembayaran maupun aset kripto (kripto bukan alat pembayaran yang sah di Indonesia).
++// Sumber harga: CoinGecko (endpoint publik). Isi KRIPTO_API_KEY (demo key) bila CoinGecko mulai mewajibkannya.
++const KRIPTO_DAFTAR = [     // kode => [nama, id CoinGecko]  -- urutan & kode harus sama dengan KRIPTO_KODE di main.cpp
++    'BTC' => ['Bitcoin', 'bitcoin'], 'ETH' => ['Ethereum', 'ethereum'], 'USDT' => ['Tether', 'tether'],
++    'BNB' => ['BNB', 'binancecoin'], 'SOL' => ['Solana', 'solana'], 'XRP' => ['XRP', 'ripple'],
++];
++const KRIPTO_API_KEY = '';
++const KRIPTO_TTL = 1800;    // detik: harga dianggap basi setelah 30 menit
++
+ // Bila verifikasi sertifikat SSL gagal (umum di XAMPP Windows yang belum punya cacert.pem), ulangi tanpa
+ // verifikasi. Hanya dipakai untuk data harga publik; ubah ke false bila Anda sudah memasang cacert.pem.
+ const HARGA_EMAS_SSL_LONGGAR = true;
+@@ -438,7 +461,7 @@
+ }
+ 
+ // Mengembalikan ['data' => array|null, 'err' => string]
+-function ambilJson(string $url): array {
++function ambilJson(string $url, array $hdr = []): array {
+     static $longgar = false;    // diingat: bila satu permintaan butuh mode longgar, berikutnya langsung memakainya
+     $host = (string)parse_url($url, PHP_URL_HOST);
+     if (function_exists('curl_init')) {
+@@ -453,7 +476,7 @@
+                 CURLOPT_TIMEOUT        => 15,
+                 CURLOPT_IPRESOLVE      => CURL_IPRESOLVE_V4,   // hindari macet di IPv6 (sering terjadi di Windows)
+                 CURLOPT_USERAGENT      => 'SistemZakat/1.0',
+-                CURLOPT_HTTPHEADER     => ['Accept: application/json'],
++                CURLOPT_HTTPHEADER     => array_merge(['Accept: application/json'], $hdr),
+                 CURLOPT_SSL_VERIFYPEER => $verif,
+                 CURLOPT_SSL_VERIFYHOST => $verif ? 2 : 0,
+             ];
+@@ -545,6 +568,75 @@
+     return ['row' => hargaEmasTerakhir($pdo), 'error' => ''];
+ }
+ 
++// ---------------- Harga kripto otomatis (estimasi Zakat Kripto) ----------------
++// Harga terakhir tiap koin: kode => ['harga' => float, 'sumber' => string, 'waktu' => string, 'umur' => int detik]
++function hargaKriptoTerakhir(PDO $pdo): array {
++    $rows = $pdo->query('SELECT h.kode, h.harga_idr, h.sumber, h.waktu, TIMESTAMPDIFF(SECOND, h.waktu, NOW()) AS umur
++                         FROM harga_kripto h
++                         JOIN (SELECT kode, MAX(id) AS mid FROM harga_kripto GROUP BY kode) m ON m.mid = h.id')->fetchAll();
++    $out = [];
++    foreach ($rows as $r) {
++        if (!isset(KRIPTO_DAFTAR[$r['kode']])) continue;
++        $out[$r['kode']] = ['harga' => (float)$r['harga_idr'], 'sumber' => $r['sumber'], 'waktu' => (string)$r['waktu'], 'umur' => (int)$r['umur']];
++    }
++    return $out;
++}
++
++function jsonHargaKripto(array $data, string $pesan = ''): array {
++    $koin = [];
++    foreach (KRIPTO_DAFTAR as $kode => $info) {
++        $d = $data[$kode] ?? null;
++        $koin[] = ['kode' => $kode, 'nama' => $info[0], 'harga' => $d ? (int)round($d['harga']) : null,
++                   'waktu' => $d ? substr($d['waktu'], 0, 16) : null];
++    }
++    return ['koin' => $koin, 'pesan' => $pesan];
++}
++
++// Memperbarui harga bila sudah basi (atau dipaksa). Selalu mengembalikan harga terakhir yang tersimpan,
++// walaupun pembaruan gagal; pengguna tetap bisa mengisi nilai aset secara manual di kalkulator.
++function perbaruiHargaKripto(PDO $pdo, bool $paksa = false): array {
++    $last = hargaKriptoTerakhir($pdo);
++    if (!$paksa) {
++        $segar = count($last) === count(KRIPTO_DAFTAR);
++        foreach ($last as $d) if ($d['umur'] >= KRIPTO_TTL) $segar = false;
++        if ($segar) return ['data' => $last, 'error' => ''];
++        // Setelah percobaan (gagal atau sedang berjalan), tunggu 10 menit agar halaman tidak lambat tiap dimuat
++        $c = $pdo->query('SELECT pesan, TIMESTAMPDIFF(SECOND, waktu, NOW()) AS umur FROM harga_kripto_coba WHERE id = 1')->fetch();
++        if ($c && (int)$c['umur'] < 600)
++            return ['data' => $last, 'error' => $c['pesan'] !== '' ? $c['pesan'] : 'Pembaruan harga sedang berjalan.'];
++    }
++    @set_time_limit(60);
++    $pdo->exec('REPLACE INTO harga_kripto_coba (id, waktu, pesan) VALUES (1, NOW(), "")');
++    if (session_status() === PHP_SESSION_ACTIVE) session_write_close();   // jangan menahan sesi selama akses jaringan
++
++    $ids = implode(',', array_map(fn($i) => $i[1], KRIPTO_DAFTAR));
++    $res = ambilJson('https://api.coingecko.com/api/v3/simple/price?vs_currencies=idr&ids=' . $ids,
++                     KRIPTO_API_KEY !== '' ? ['x-cg-demo-api-key: ' . KRIPTO_API_KEY] : []);
++    $err = $res['err'];
++    $baru = [];
++    if ($err === '') {
++        foreach (KRIPTO_DAFTAR as $kode => $info) {
++            $h = (float)($res['data'][$info[1]]['idr'] ?? 0);
++            if ($h > 0 && $h < 1e13) $baru[$kode] = round($h, 2);     // batas kewajaran
++        }
++        if (!$baru) $err = 'Format respons sumber harga kripto tidak sesuai.';
++    }
++    if ($err !== '') {
++        $pdo->prepare('UPDATE harga_kripto_coba SET pesan = ? WHERE id = 1')->execute([substr($err, 0, 250)]);
++        return ['data' => $last, 'error' => $err];
++    }
++    $ins = $pdo->prepare('INSERT INTO harga_kripto (kode, harga_idr, sumber) VALUES (?,?,"otomatis")');
++    foreach ($baru as $k => $h) $ins->execute([$k, $h]);
++    if (count($baru) < count(KRIPTO_DAFTAR))     // sebagian koin tidak ada di respons: tetap beri jeda 10 menit
++        $pdo->prepare('UPDATE harga_kripto_coba SET pesan = ? WHERE id = 1')->execute(['Sebagian harga koin tidak tersedia dari sumber.']);
++    else
++        $pdo->exec('DELETE FROM harga_kripto_coba WHERE id = 1');
++    if (random_int(1, 20) === 1)    // rapikan riwayat lama, harga terakhir tiap koin selalu disisakan
++        $pdo->exec('DELETE FROM harga_kripto WHERE waktu < NOW() - INTERVAL 30 DAY
++                    AND id NOT IN (SELECT mid FROM (SELECT MAX(id) AS mid FROM harga_kripto GROUP BY kode) t)');
++    return ['data' => hargaKriptoTerakhir($pdo), 'error' => ''];
++}
++
+ // ---------------- Harga beras otomatis ----------------
+ // Sumber: Panel Harga Badan Pangan Nasional, rata-rata NASIONAL tingkat konsumen (eceran), diperbarui harian.
+ // Tanpa API key. Endpoint ini dipakai dashboard resminya, bukan API berdokumentasi, sehingga bisa berubah;
+@@ -637,7 +729,8 @@
+        . "- Kadar: 2,5% untuk penghasilan, maal, emas, perdagangan.\n"
+        . "- Pertanian: nisab 653 kg gabah kering giling; 5% bila berbiaya irigasi, 10% bila tadah hujan/tanpa biaya pengairan.\n"
+        . "- Fitrah: 2,5 kg beras (atau setara uang) per jiwa, tanpa nisab.\n"
+-       . "- 8 asnaf: fakir, miskin, amil, muallaf, riqab, gharim, fisabilillah, ibnu sabil (QS. At-Taubah: 60).\n";
++       . "- 8 asnaf: fakir, miskin, amil, muallaf, riqab, gharim, fisabilillah, ibnu sabil (QS. At-Taubah: 60).\n"
++       . "- Zakat Kripto: aplikasi punya kalkulator ESTIMASI (menu Hitung > Zakat Mal > Kripto) dengan analogi zakat maal: nisab 85 gram emas, haul 1 tahun, kadar 2,5%, dibayar dalam Rupiah. Menurut BAZNAS, penerapan resmi zakat kripto di Indonesia masih menunggu fatwa MUI (status bisa berubah), jadi sampaikan bahwa ini estimasi. Aplikasi tidak menerima pembayaran kripto (kripto bukan alat pembayaran sah di Indonesia).\n";
+     $p .= $harga > 0
+         ? "- Harga emas acuan saat ini di aplikasi: Rp " . number_format($harga, 0, ',', '.') . " per gram, jadi nisab 85 gram ≈ Rp " . number_format($harga * 85, 0, ',', '.') . ". Itu harga acuan emas murni, bukan harga jual toko.\n"
+         : "- Harga emas otomatis belum tersedia; bila perlu membandingkan dengan nisab, minta pengguna mengisi harga emas di menu Hitung.\n";
+@@ -883,6 +976,18 @@
+     return $uid;
+ }
+ 
++// Dipanggil program C++:  php index.php perbarui_harga_kripto
++if (PHP_SAPI === 'cli' && ($argv[1] ?? '') === 'perbarui_harga_kripto') {
++    try {
++        $h = perbaruiHargaKripto(db(), true);
++        echo ($h['error'] === '' ? 'Harga kripto diperbarui.' : 'Gagal: ' . $h['error']) . PHP_EOL;
++        exit($h['error'] === '' ? 0 : 1);
++    } catch (Throwable $e) {
++        error_log('perbarui_harga_kripto CLI: ' . $e->getMessage());
++        echo 'Gagal: terjadi kesalahan pada server.' . PHP_EOL; exit(1);
++    }
++}
++
+ // Dipanggil program C++:  php index.php kirim_kode <username>
+ if (PHP_SAPI === 'cli' && ($argv[1] ?? '') === 'kirim_kode') {
+     $r = kirimKodeVerifikasi(db(), (string)($argv[2] ?? ''));
+@@ -1713,6 +1818,12 @@
+                 echo json_encode(jsonHargaEmas($h['row'], $h['error']), JSON_UNESCAPED_UNICODE);
+                 break;
+ 
++            case 'harga_kripto':            // semua pengguna: harga koin terkini untuk estimasi Zakat Kripto (diperbarui otomatis bila basi)
++                wajibLogin($pdo);
++                $h = perbaruiHargaKripto($pdo, false);
++                echo json_encode(jsonHargaKripto($h['data'], $h['error']), JSON_UNESCAPED_UNICODE);
++                break;
++
+             case 'chat':                    // chatbot AI: riwayat percakapan -> jawaban Gemini
+                 $me = wajibLogin($pdo);
+                 if (GEMINI_API_KEY === '') { echo json_encode(['ok' => true, 'ai' => false]); break; }   // tanpa key: browser memakai FAQ
+@@ -3123,11 +3234,11 @@
+ /* ====================== DATA & KONSTANTA ====================== */
+ const ASNAF = ['Fakir','Miskin','Amil','Muallaf','Riqab','Gharimin','Fisabilillah','Ibnu Sabil'];
+ const BOBOT = [100,90,50,55,80,70,60,65];
+-const JENIS = ['Zakat Penghasilan','Zakat Maal','Zakat Emas','Zakat Perdagangan','Zakat Pertanian','Zakat Fitrah'];
++const JENIS = ['Zakat Penghasilan','Zakat Maal','Zakat Emas','Zakat Perdagangan','Zakat Pertanian','Zakat Fitrah','Zakat Kripto'];
+ const KEL_JENIS = <?= json_encode(KELOMPOK_JENIS, JSON_UNESCAPED_UNICODE) ?>;   // jenis -> 'fitrah' | 'mal' | 'lainnya'
+ const KEL_LABEL = { fitrah:'Zakat Fitrah', mal:'Zakat Mal', lainnya:'Zakat Lainnya' };
+ const KEL_URUT  = ['fitrah', 'mal', 'lainnya'];
+-const JENIS_ICON = { 'Zakat Penghasilan':'penghasilan', 'Zakat Maal':'mal', 'Zakat Emas':'emas', 'Zakat Perdagangan':'perdagangan', 'Zakat Pertanian':'pertanian', 'Zakat Fitrah':'fitrah' };
++const JENIS_ICON = { 'Zakat Penghasilan':'penghasilan', 'Zakat Maal':'mal', 'Zakat Emas':'emas', 'Zakat Perdagangan':'perdagangan', 'Zakat Pertanian':'pertanian', 'Zakat Fitrah':'fitrah', 'Zakat Kripto':'mal' };
+ const kelDari   = jenis => KEL_JENIS[jenis] || 'lainnya';
+ const kelBadge  = jenis => `<span class="badge kc k-${kelDari(jenis)}">${KEL_LABEL[kelDari(jenis)].replace('Zakat ', '')}</span>`;
+ const jenisKel  = k => JENIS.map((j, i) => i).filter(i => kelDari(JENIS[i]) === k);
+@@ -3167,7 +3278,7 @@
+   receipt:'<path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h6M9 16h3"/>'
+ };
+ const ico = (n, w = 20, cls = '') => `<svg${cls ? ` class="${cls}"` : ''} width="${w}" height="${w}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${IC[n] || IC.info}</svg>`;
+-const JENIS_IC = { 'Zakat Penghasilan':'brief', 'Zakat Maal':'wallet', 'Zakat Emas':'gold', 'Zakat Perdagangan':'shop', 'Zakat Pertanian':'leaf', 'Zakat Fitrah':'moon' };
++const JENIS_IC = { 'Zakat Penghasilan':'brief', 'Zakat Maal':'wallet', 'Zakat Emas':'gold', 'Zakat Perdagangan':'shop', 'Zakat Pertanian':'leaf', 'Zakat Fitrah':'moon', 'Zakat Kripto':'wallet' };
+ const ASNAF_IC = ['heart','users','shield','spark','key','wallet','send','info'];
+ const jenisLogo = j => `<span class="jlogo">${ico(JENIS_IC[j] || 'wallet', 15)}</span>`;
+ const asnafBadge = a => `<span class="badge asnaf-pill">${ico(ASNAF_IC[a] || 'users', 14)}${ASNAF[a] || '-'}</span>`;
+@@ -3208,7 +3319,7 @@
+   try {
+     const j = await api('state');
+     Object.assign(S, j, { online: true, err: '' });
+-    if (!hargaDicek) { hargaDicek = true; cekHargaEmas(); cekHargaBeras(); }
++    if (!hargaDicek) { hargaDicek = true; cekHargaEmas(); cekHargaBeras(); cekHargaKripto(); }
+     if (isAdmin()) {
+       S.users = (await api('users_list')).users;
+       try { S.pengaturan = await api('pengaturan_get'); } catch (e) { S.pengaturan = null; }
+@@ -3242,6 +3353,11 @@
+ /* ====================== PERHITUNGAN ZAKAT ====================== */
+ const HAUL = {id:'haul', t:'check', l:'Nisab & haul (dimiliki penuh 1 tahun hijriah) sudah terpenuhi'};
+ const HARGA_EMAS = {id:'harga', l:'Harga emas 24 karat per gram', u:'Rp', get h() { return hintHargaEmas(); }};
++// Zakat Kripto (estimasi): daftar koin sama dengan KRIPTO_DAFTAR (PHP) dan KRIPTO_KODE (main.cpp)
++const KRIPTO = <?= json_encode(array_map(fn($k, $i) => ['kode' => $k, 'nama' => $i[0]], array_keys(KRIPTO_DAFTAR), array_values(KRIPTO_DAFTAR)), JSON_UNESCAPED_UNICODE) ?>;
++const hargaKripto = kode => { const c = S.kripto && S.kripto.koin ? S.kripto.koin.find(x => x.kode === kode) : null; return c && c.harga > 0 ? c.harga : 0; };
++const hintKripto = kode => { const h = hargaKripto(kode); return h ? 'Harga acuan ≈ ' + rp(h) + ' per ' + kode : 'Harga otomatis belum tersedia. Isi nilainya manual di kolom "Aset kripto lain" di bawah.'; };
++const KRIPTO_FIELD = KRIPTO.map(k => ({ id:'k_' + k.kode, l:'Jumlah ' + k.nama + ' (' + k.kode + ')', u:k.kode, get h() { return hintKripto(k.kode); } }));
+ const FIELDS = {
+   0: [HARGA_EMAS,
+       {id:'gaji', l:'Gaji per bulan', u:'Rp'},
+@@ -3263,7 +3379,10 @@
+       {id:'hgabah', l:'Harga gabah per kg', u:'Rp', h:'Untuk mengonversi zakat ke Rupiah'}],
+   5: [{id:'mutu', t:'select', l:'Jenis beras yang biasa dikonsumsi', o:[['medium','Beras medium'],['premium','Beras premium']]},
+       {id:'beras', l:'Harga beras per kg yang biasa dikonsumsi', u:'Rp', get h() { return hintHargaBeras(); }},
+-      {id:'jiwa', l:'Jumlah jiwa yang dizakati', u:'jiwa', d:'1'}]
++      {id:'jiwa', l:'Jumlah jiwa yang dizakati', u:'jiwa', d:'1'}],
++  6: [HARGA_EMAS, ...KRIPTO_FIELD,
++      {id:'k_lain', l:'Aset kripto lain / nilai manual', u:'Rp', h:'Nilai dalam Rupiah untuk koin di luar daftar, atau bila harga otomatis tidak tersedia'},
++      {id:'hutang', l:'Hutang jatuh tempo', u:'Rp'}, HAUL]
+ };
+ 
+ function hitungZakat(t, v) {
+@@ -3274,7 +3393,7 @@
+     if (!v.haul) { out.status = 'no'; out.msg = 'Nisab tercapai, tetapi haul (1 tahun) belum terpenuhi — belum wajib zakat.'; return false; }
+     return true;
+   };
+-  if (t <= 3) {
++  if (t <= 3 || t === 6) {
+     const h = N(v.harga);
+     if (h <= 0) { out.msg = 'Isi harga emas per gram terlebih dahulu.'; return out; }
+     nisabTahun = NISAB_EMAS * h;
+@@ -3331,6 +3450,28 @@
+     if (hg > 0) { out.zakat = Math.ceil(zKg * hg - 1e-6); out.status = 'yes'; out.msg = 'Zakat pertanian (setara Rupiah)'; }
+     else { out.status = 'info'; out.msg = 'Isi harga gabah per kg untuk mengonversi ke Rupiah.'; }
+   }
++  else if (t === 6) {
++    out.note = 'Ini estimasi, bukan fatwa. Menurut BAZNAS, penerapan resmi zakat kripto di Indonesia masih menunggu fatwa MUI. Hitungan memakai analogi zakat maal (nisab 85 gram emas, haul 1 tahun, 2,5%). Harga acuan dari CoinGecko dan bisa berbeda dari harga di exchange. Zakat dibayar dalam Rupiah; aplikasi ini tidak menerima pembayaran kripto.';
++    const fmtKoin = x => x.toLocaleString('id-ID', { maximumFractionDigits: 8 });
++    let nilai = 0; const tanpaHarga = [];
++    KRIPTO.forEach(k => {
++      const jml = N(v['k_' + k.kode]); if (jml <= 0) return;
++      const h = hargaKripto(k.kode);
++      if (h <= 0) { tanpaHarga.push(k.kode); return; }
++      const nl = Math.floor(jml * h);
++      row(k.nama + ': ' + fmtKoin(jml) + ' ' + k.kode, rp(nl)); nilai += nl;
++    });
++    if (tanpaHarga.length) { out.msg = 'Harga ' + tanpaHarga.join(', ') + ' belum tersedia. Kosongkan jumlah koinnya dan isi nilainya di kolom "Aset kripto lain".'; return out; }
++    nilai += N(v.k_lain);
++    const bersih = Math.max(0, nilai - N(v.hutang));
++    row('Total nilai aset kripto', rp(nilai)); row('Harta bersih', rp(bersih));
++    out.prog = { n: bersih, s: nisabTahun, u: 'rp', l: 'Harta bersih' };
++    if (bersih <= 0) return out;
++    if (bersih < nisabTahun) { out.status = 'no'; out.msg = 'Harta belum mencapai nisab — belum wajib zakat.'; return out; }
++    if (!cekHaul()) return out;
++    out.zakat = Math.floor((bersih * 25 + 999) / 1000);
++    out.status = 'yes'; out.msg = 'Estimasi zakat kripto (2,5%)';
++  }
+   else {
+     const beras = N(v.beras), jiwa = Math.max(1, Math.min(1000, Math.floor(Number(v.jiwa) || 1)));
+     if (beras <= 0) { out.msg = 'Isi harga beras per kg terlebih dahulu.'; return out; }
+@@ -3343,7 +3484,7 @@
+ }
+ 
+ /* ====================== VIEW: DASHBOARD ====================== */
+-const PAL = ['#12a05a', '#f2b705', '#1b82c4', '#2fb5a6', '#e96a4a', '#8b7cf0'];
++const PAL = ['#12a05a', '#f2b705', '#1b82c4', '#2fb5a6', '#e96a4a', '#8b7cf0', '#d9577e'];
+ /* ====================== SLIDER DASHBOARD (geser kanan-kiri) ====================== */
+ // Foto ada di folder slides/ (sebelah index.php). Ganti/tambah foto cukup dengan mengubah daftar ini.
+ // pos = titik fokus foto (object-position); kredit = teks sumber foto (boleh dikosongkan).
+@@ -3500,7 +3641,7 @@
+     const ent = Object.entries(per).sort((a, b) => b[1] - a[1]);
+     const tot = ent.reduce((a, e) => a + e[1], 0); let acc = 0;
+     const perKel = { fitrah: 0, mal: 0, lainnya: 0 }; ent.forEach(e => perKel[kelDari(e[0])] += e[1]);
+-    const stops = ent.map((e, i) => { const a = acc / tot * 100; acc += e[1]; return `${PAL[i % 6]} ${a}% ${acc / tot * 100}%`; }).join(',');
++    const stops = ent.map((e, i) => { const a = acc / tot * 100; acc += e[1]; return `${PAL[i % PAL.length]} ${a}% ${acc / tot * 100}%`; }).join(',');
+     const top = S.mustahik.slice(0, 5);
+     const svc = [['hitung', 'Hitung Zakat', 'calc'], ['bayar', 'Bayar Zakat', 'wallet'], ['dompet', 'Dompet', 'wallet'], ['laporan', 'Laporan & Analitik', 'chart'], ['game', 'Kuis Zakat', 'game'],
+                  ['beda', 'Perbedaan Zakat', 'info'], ['mustahik', 'Data Mustahik', 'users'], ['pengingat', 'Pengingat', 'bell'], ['riwayat', 'Riwayat', 'hist']];
+@@ -3525,7 +3666,7 @@
+     <div class="grid g2">
+       <div class="card"><h2>Zakat terkumpul per jenis <small>${KEL_URUT.map(k => KEL_LABEL[k].replace('Zakat ', '') + ' ' + rp(perKel[k])).join(' · ')}</small></h2>
+         ${ent.length ? `<div class="dn"><div class="donut" style="background:conic-gradient(${stops})"><div>Total masuk<b>${rp(tot)}</b></div></div>
+-          <ul class="lg">${ent.map((e, i) => `<li><i style="background:${PAL[i % 6]}"></i><span>${esc(e[0])}${kelBadge(e[0])}</span><b>${rp(e[1])}</b></li>`).join('')}</ul></div>`
++          <ul class="lg">${ent.map((e, i) => `<li><i style="background:${PAL[i % PAL.length]}"></i><span>${esc(e[0])}${kelBadge(e[0])}</span><b>${rp(e[1])}</b></li>`).join('')}</ul></div>`
+           : `<div class="empty">${ico('inbox', 38)}<br>Belum ada zakat yang dicatat.</div>`}
+       </div>
+       <div class="card"><h2>Prioritas teratas <small>skor tertinggi</small></h2>
+@@ -3634,7 +3775,7 @@
+ const fitrahTerkunci = () => jenisAktif === JENIS_FITRAH && FITRAH_HANYA_RAMADAN && !sedangRamadan();
+ 
+ function infoKelompok(kel) {
+-  if (kel === 'mal') return 'Zakat mal (maal/tabungan, emas, perdagangan) adalah zakat harta simpanan: wajib bila mencapai nisab dan dimiliki 1 tahun (haul). Dapat ditunaikan kapan saja.';
++  if (kel === 'mal') return 'Zakat mal (maal/tabungan, emas, perdagangan, kripto) adalah zakat harta simpanan: wajib bila mencapai nisab dan dimiliki 1 tahun (haul). Dapat ditunaikan kapan saja.';
+   if (kel === 'lainnya') return 'Zakat lainnya (penghasilan dan pertanian) tidak menunggu haul: penghasilan dibayar per bulan, hasil panen dibayar setiap kali panen setelah mencapai nisab.';
+   if (sedangRamadan()) return 'Sekarang bulan Ramadan: waktunya menunaikan zakat fitrah, paling lambat sebelum salat Idulfitri.';
+   return 'Zakat fitrah ditunaikan pada bulan Ramadan, paling lambat sebelum salat Idulfitri. Saat ini bukan bulan Ramadan, jadi hitungan di sini hanya perkiraan'
+@@ -3811,6 +3952,22 @@
+   }
+ }
+ 
++/* ====================== HARGA KRIPTO (ESTIMASI ZAKAT KRIPTO) ====================== */
++// Menyegarkan petunjuk harga tiap koin dan hasil hitungan tanpa mengganggu isian lain
++function tampilHargaKripto() {
++  KRIPTO.forEach(k => {
++    const e = $('#f_k_' + k.kode), f = e && e.closest('.field'), hn = f && f.querySelector('.hint');
++    if (hn) hn.textContent = hintKripto(k.kode);
++  });
++  const e0 = $('#f_k_' + KRIPTO[0].kode);
++  if (e0) e0.dispatchEvent(new Event('input'));
++}
++async function cekHargaKripto() {
++  try { S.kripto = await api('harga_kripto'); }
++  catch (e) { S.kripto = { koin: [], pesan: e.message }; }
++  tampilHargaKripto();
++}
++
+ /* ====================== VIEW: PENGINGAT ZAKAT ====================== */
+ const FREK_LABEL = { sekali:'Sekali', bulanan:'Bulanan', tahunan:'Tahunan (Haul)' };
+ const KANAL_LABEL = { keduanya:'WA + Email', wa:'WhatsApp', email:'Email' };
+@@ -4222,7 +4379,7 @@
+           await load(); toast(rv.dataset.r === 'setuju' ? 'Pengajuan disetujui' : 'Pengajuan ditolak'); render();
+         } else if (ed) {
+           const r = S.riwayat.find(x => x.id === +ed.dataset.re); if (!r) return;
+-          const j = prompt('Jenis zakat (1-6):\n' + JENIS.map((x, i) => (i + 1) + '. ' + x + '  [' + KEL_LABEL[kelDari(x)] + ']').join('\n'), JENIS.indexOf(r.jenis) + 1); if (!j) return;
++          const j = prompt('Jenis zakat (1-' + JENIS.length + '):\n' + JENIS.map((x, i) => (i + 1) + '. ' + x + '  [' + KEL_LABEL[kelDari(x)] + ']').join('\n'), JENIS.indexOf(r.jenis) + 1); if (!j) return;
+           const jn = JENIS[(+j) - 1]; if (!jn) { toast('Pilihan jenis tidak valid', true); return; }
+           const m = prompt('Jumlah zakat (Rp):', r.jumlah); if (!m) return;
+           await api('riwayat_edit', { id: r.id, jenis: jn, jumlah: Math.floor(+m || 0) });
+@@ -4483,7 +4640,7 @@
+ 
+ /* ====================== VIEW: BAYAR ZAKAT (BAZNAS) ====================== */
+ const BAZNAS_URL = 'https://baznas.go.id/bayarzakat';
+-const BAZNAS_KATEGORI = { 'Zakat Fitrah':'Zakat Fitrah', 'Zakat Penghasilan':'Zakat Penghasilan', 'Zakat Maal':'Zakat Maal', 'Zakat Emas':'Zakat Maal', 'Zakat Perdagangan':'Zakat Maal', 'Zakat Pertanian':'Zakat Maal' };
++const BAZNAS_KATEGORI = { 'Zakat Fitrah':'Zakat Fitrah', 'Zakat Penghasilan':'Zakat Penghasilan', 'Zakat Maal':'Zakat Maal', 'Zakat Emas':'Zakat Maal', 'Zakat Perdagangan':'Zakat Maal', 'Zakat Pertanian':'Zakat Maal', 'Zakat Kripto':'Zakat Maal' };
+ let prefillBayar = null;
+ const Bayar = {
+   html() {
+@@ -4546,7 +4703,8 @@
+   'Zakat Emas':        { objek:'Emas simpanan (perhiasan yang dipakai wajar diperselisihkan)', nisab:'85 gram emas murni 24 karat', haul:'1 tahun hijriah', kadar:'2,5% dari berat emas murni', waktu:'Kapan saja setelah haul genap', situasi:'Menyimpan emas' },
+   'Zakat Perdagangan': { objek:'Modal usaha + keuntungan + piutang lancar − hutang jatuh tempo', nisab:'Setara 85 gram emas', haul:'1 tahun hijriah', kadar:'2,5% dari harta dagang bersih', waktu:'Kapan saja setelah haul genap', situasi:'Punya usaha dagang' },
+   'Zakat Penghasilan': { objek:'Gaji, tunjangan, bonus, hasil usaha/profesi', nisab:'85 gram emas per tahun (dibagi 12 per bulan)', haul:'Tidak ada', kadar:'2,5% dari penghasilan', waktu:'Setiap bulan / setiap menerima penghasilan', situasi:'Punya gaji / penghasilan bulanan' },
+-  'Zakat Pertanian':   { objek:'Hasil panen (mis. gabah kering giling)', nisab:'653 kg gabah kering giling', haul:'Tidak ada', kadar:'10% (air hujan), 5% (irigasi berbiaya), 7,5% (campuran)', waktu:'Setiap kali panen', situasi:'Baru panen hasil pertanian' }
++  'Zakat Pertanian':   { objek:'Hasil panen (mis. gabah kering giling)', nisab:'653 kg gabah kering giling', haul:'Tidak ada', kadar:'10% (air hujan), 5% (irigasi berbiaya), 7,5% (campuran)', waktu:'Setiap kali panen', situasi:'Baru panen hasil pertanian' },
++  'Zakat Kripto':      { objek:'Aset kripto (estimasi, menunggu fatwa MUI)', nisab:'Setara 85 gram emas', haul:'1 tahun hijriah', kadar:'2,5% dari nilai bersih (estimasi)', waktu:'Kapan saja setelah haul genap', situasi:'Menyimpan aset kripto' }
+ };
+ const KEL_RINGKAS = {
+   fitrah:  'Zakat jiwa. Wajib bagi setiap muslim tanpa melihat kekayaan, ditunaikan pada Ramadan.',
+@@ -4902,7 +5060,7 @@
+     jawab: () => '<p><b>Zakat</b> wajib, ada nisab, kadar, dan penerima tertentu (8 asnaf). <b>Infak</b> dan <b>sedekah</b> sunnah, tanpa batas minimal dan boleh diberikan kepada siapa saja. <b>Wakaf</b> menahan pokok harta untuk dimanfaatkan hasilnya.</p><p>Perbandingan jenis zakat ada di menu ' + '<a href="#beda">Perbedaan</a>.</p>' },
+   { id: 'kripto', label: 'Bagaimana zakat kripto dan saham?', rel: ['maal', 'haul'],
+     kata: ['kripto', 'crypto', 'bitcoin', 'btc', 'ethereum', 'eth ', 'saham', 'reksadana', 'nft', 'aset digital', 'investasi'],
+-    jawab: () => '<p>Status zakat <b>aset kripto</b> belum seragam: ada fatwa yang mewajibkannya (misalnya di Malaysia), sedangkan di Indonesia lembaga zakat masih merujuk pada fatwa MUI. Pendekatan yang banyak dibahas: dianalogikan dengan zakat perdagangan atau emas, yaitu nisab 85 gram emas, haul 1 tahun, dan kadar 2,5%.</p><p><b>Saham dan reksadana syariah</b> umumnya dihitung seperti zakat perdagangan. Untuk kasus Anda, sebaiknya tanyakan ke BAZNAS/LAZ atau ustadz.</p>' },
++    jawab: () => '<p>Status zakat <b>aset kripto</b> belum seragam: ada fatwa yang mewajibkannya (misalnya di Malaysia), sedangkan di Indonesia lembaga zakat masih merujuk pada fatwa MUI. Pendekatan yang banyak dibahas: dianalogikan dengan zakat perdagangan atau emas, yaitu nisab 85 gram emas, haul 1 tahun, dan kadar 2,5%.</p><p><b>Saham dan reksadana syariah</b> umumnya dihitung seperti zakat perdagangan. Untuk kasus Anda, sebaiknya tanyakan ke BAZNAS/LAZ atau ustadz.</p><p>Kalkulator di aplikasi ini memakai pendekatan tersebut sebagai <b>estimasi</b>. ' + faqLink(6, 'Hitung estimasi zakat kripto') + '</p>' },
+   { id: 'app', label: 'Cara memakai aplikasi ini', rel: ['bayar', 'gaji'],
+     kata: ['aplikasi', 'fitur', 'dompet', 'poin', 'daftar', 'login', 'masuk', 'verifikasi', 'pengajuan', 'ajukan', 'pengingat', 'admin', 'akun'],
+     jawab: () => '<ul><li><b>Hitung</b>: pilih jenis zakat, isi data, lihat hasilnya, lalu ajukan pencatatan ke admin.</li><li><b>Riwayat</b>: pantau status pengajuan (menunggu, disetujui, ditolak).</li><li><b>Laporan</b>: lihat analitik tren bulanan dan unduh laporan periode.</li><li><b>Pengingat</b>: atur pengingat zakat lewat WhatsApp atau email.</li><li><b>Dompet</b>: isi saldo dan kumpulkan poin.</li></ul>' },
