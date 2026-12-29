@@ -5,6 +5,12 @@
 <h1 align="center">ZakatinSGD Website</h1>
 
 <p align="center">
+  <img src="https://img.shields.io/badge/PHP-8.0%2B-777BB4?style=for-the-badge&logo=php&logoColor=white" alt="PHP">
+  <img src="https://img.shields.io/badge/MySQL-MariaDB-4479A1?style=for-the-badge&logo=mysql&logoColor=white" alt="MySQL">
+  <img src="https://img.shields.io/badge/XAMPP-Apache-FB7A24?style=for-the-badge&logo=xampp&logoColor=white" alt="XAMPP">
+</p>
+
+<p align="center">
   <img src="zakat-islamic-bg.webp" alt="Latar bernuansa Islami ZakatinSGD" width="100%">
 </p>
 
@@ -25,11 +31,17 @@ Sistem manajemen zakat berbasis web yang dibangun dengan PHP dan MySQL, sebagai 
 
 ## Tampilan
 
-| Halaman Login | Dashboard |
-|:---:|:---:|
-| <img src="docs/screenshots/login.png" alt="Halaman login"> | <img src="docs/screenshots/dashboard.png" alt="Dashboard"> |
-| **Kalkulator Zakat** | **Pengingat Zakat** |
-| <img src="docs/screenshots/kalkulator.png" alt="Kalkulator zakat"> | <img src="docs/screenshots/pengingat.png" alt="Pengingat zakat"> |
+<div align="center">
+
+### Halaman Login
+<img src="screenshot-login.png" alt="Halaman login Zakat Manager" width="92%">
+
+### Dashboard
+<img src="screenshot-dashboard.png" alt="Dashboard Zakat Manager" width="92%">
+
+</div>
+
+---
 
 ## Fitur
 
@@ -54,6 +66,8 @@ Sistem manajemen zakat berbasis web yang dibangun dengan PHP dan MySQL, sebagai 
 - Jadwal sekali, bulanan, atau tahunan (tahunan memakai 354 hari, mendekati tahun Hijriah).
 - Pengiriman lewat WhatsApp, email, atau keduanya, lengkap dengan log pengiriman.
 
+---
+
 ## Teknologi
 
 | Bagian | Teknologi |
@@ -65,6 +79,8 @@ Sistem manajemen zakat berbasis web yang dibangun dengan PHP dan MySQL, sebagai 
 | Email | SMTP (contoh: Gmail) |
 | Harga kripto | API publik CoinGecko |
 | Penjadwalan | Batch file dan Windows Task Scheduler |
+
+---
 
 ## Struktur Proyek
 
@@ -83,7 +99,11 @@ ZakatinSGD-Website/
 └── htaccess-cache.txt        # Aturan cache Apache (opsional)
 ```
 
+---
+
 ## Instalasi
+
+> **Catatan:** folder `app/`, folder `views/`, dan `kirim_pengingat.php` belum ada di repositori. Aplikasi belum bisa dijalankan dari hasil clone sampai file tersebut ditambahkan.
 
 1. Pasang [XAMPP](https://www.apachefriends.org/) dengan PHP 8.0 atau lebih baru.
 2. Clone repositori ke folder `htdocs`:
@@ -101,6 +121,8 @@ ZakatinSGD-Website/
 
 Salin isi `htaccess-cache.txt` ke bagian bawah `.htaccess` di folder web. Jika gambar diganti, gunakan nama file baru.
 
+---
+
 ## Database
 
 Nama database: `db_daspro`
@@ -115,6 +137,8 @@ Nama database: `db_daspro`
 | `log_notifikasi` | Hasil pengiriman notifikasi |
 
 Tabel tambahan seperti `pengaturan_notif` dan `harga_kripto` tidak ada di `schema.sql`. Tabel tersebut dibuat oleh aplikasi.
+
+---
 
 ## Notifikasi WhatsApp dan Email
 
@@ -133,6 +157,8 @@ Jangan menulis token atau sandi langsung di kode yang diunggah ke GitHub.
 
 Batch file ini memanggil `kirim_pengingat.php`.
 
+---
+
 ## Pemecahan Masalah
 
 | Masalah | Solusi |
@@ -143,10 +169,14 @@ Batch file ini memanggil `kirim_pengingat.php`.
 | WhatsApp gagal terkirim | Periksa token dan status perangkat di Fonnte |
 | Harga kripto tidak muncul | Periksa koneksi internet, atau isi nilai aset secara manual |
 
+---
+
 ## Keamanan
 
 - Simpan token dan sandi di luar repositori, lalu daftarkan file tersebut di `.gitignore`.
 - Jangan mengunggah dump database yang berisi data pengguna.
+
+---
 
 ## Pengembang
 
